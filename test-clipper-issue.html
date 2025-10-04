@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>ClipperLib Issue Test</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/paper.js/0.12.15/paper-full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.150.1/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/js-clipper@1.0.1/clipper.min.js"></script>
+  <style>
+    body {
+      font-family: monospace;
+      padding: 20px;
+      background: #000;
+      color: #0f0;
+    }
+    pre {
+      background: #111;
+      padding: 15px;
+      border: 1px solid #0f0;
+      border-radius: 5px;
+    }
+    canvas {
+      border: 1px solid #0f0;
+      background: #fff;
+      margin: 10px 0;
+      display: block;
+    }
+    .error { color: #f00; }
+    .warning { color: #ff0; }
+    .success { color: #0f0; }
+  </style>
+</head>
+<body>
+  <h1>🔍 ClipperLib Precision Test</h1>
+
+  <h2>Test 1: Direct Shape.getPoints() vs ClipperLib Offset=0</h2>
+  <canvas id="test1" width="800" height="400"></canvas>
+  <div id="test1-result"></div>
+
+  <h2>Test 2: Different ClipperLib Scale Factors</h2>
+  <div id="test2-result"></div>
+
+  <h2>Test 3: JoinType and EndType Variations</h2>
+  <div id="test3-result"></div>
+
+  <script>
+    const svgContent = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120">
+      <path d="M 40,80 C 40,70 45,60 55,60 C 55,45 65,35 80,35 C 90,25 105,25 115,35 C 130,35 140,45 140,60 C 150,60 155,70 155,80 C 155,90 150,100 140,100 L 55,100 C 45,100 40,90 40,80 Z"/>
+    </svg>`;
+
+    // Parse SVG
+    paper.setup(document.createElement('canvas'));
+    const item = paper.project.importSVG(svgContent);
+    const path = item.getItems({ class: paper.Path })[0];
+
+    // Convert to Three.js Shape
+    function pathToShape(path, scale = 1) {
+      const shape = new THREE.Shape();
+      const segments = path.segments;
+      const first = segments[0].point;
+      shape.moveTo(first.x * scale, -first.y * scale);
+
+      for (let i = 1; i < segments.length; i++) {
+        const segment = segments[i];
+        const point = segment.point;
+
+        if (segment.handleIn.length > 0 || segments[i - 1].handleOut.length > 0) {
+          const prevSeg = segments[i - 1];
+          const cp1 = prevSeg.point.add(prevSeg.handleOut);
+          const cp2 = point.add(segment.handleIn);
+
+          shape.bezierCurveTo(
+            cp1.x * scale, -cp1.y * scale,
+            cp2.x * scale, -cp2.y * scale,
+            point.x * scale, -point.y * scale
+          );
+        } else {
+          shape.lineTo(point.x * scale, -point.y * scale);
+        }
+      }
+
+      if (path.closed) shape.closePath();
+      return shape;
+    }
+
+    const threeShape = pathToShape(path);
+    const originalPoints = threeShape.getPoints(200);
+
+    function getBounds(points) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      points.forEach(p => {
+        minX = Math.min(minX, p.x);
+        maxX = Math.max(maxX, p.x);
+        minY = Math.min(minY, p.y);
+        maxY = Math.max(maxY, p.y);
+      });
+      return { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY };
+    }
+
+    // Test 1: Visual comparison
+    const canvas1 = document.getElementById('test1');
+    const ctx1 = canvas1.getContext('2d');
+
+    function drawPath(ctx, points, color, offsetX, offsetY, scale = 2) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      points.forEach((p, i) => {
+        const x = p.x * scale + offsetX;
+        const y = -p.y * scale + offsetY;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.closePath();
+      ctx.stroke();
+    }
+
+    // Draw original
+    drawPath(ctx1, originalPoints, 'blue', 50, 250, 2);
+
+    // Test ClipperLib with offset=0
+    function testClipper(points, scale) {
+      const clipperPath = points.map(p => ({
+        X: Math.round(p.x * scale),
+        Y: Math.round(p.y * scale)
+      }));
+
+      const co = new ClipperLib.ClipperOffset();
+      co.AddPath(clipperPath, ClipperLib.JoinType.jtRound, ClipperLib.EndType.etClosedPolygon);
+
+      const solution = [];
+      co.Execute(solution, 0);
+
+      if (solution.length === 0 || solution[0].length === 0) {
+        return { success: false, points: [] };
+      }
+
+      const resultPoints = solution[0].map(p => ({
+        x: p.X / scale,
+        y: p.Y / scale
+      }));
+
+      return { success: true, points: resultPoints };
+    }
+
+    const clipperResult = testClipper(originalPoints, 10000);
+    if (clipperResult.success) {
+      drawPath(ctx1, clipperResult.points, 'red', 50, 250, 2);
+    }
+
+    // Add legend
+    ctx1.fillStyle = 'blue';
+    ctx1.fillRect(20, 20, 20, 10);
+    ctx1.fillStyle = 'black';
+    ctx1.font = '12px monospace';
+    ctx1.fillText('Original Shape.getPoints(200)', 45, 28);
+
+    ctx1.fillStyle = 'red';
+    ctx1.fillRect(20, 40, 20, 10);
+    ctx1.fillStyle = 'black';
+    ctx1.fillText('ClipperLib offset=0 (scale=10000)', 45, 48);
+
+    const origBounds = getBounds(originalPoints);
+    const clipBounds = clipperResult.success ? getBounds(clipperResult.points) : null;
+
+    let test1HTML = `<pre class="${clipperResult.success ? 'success' : 'error'}">`;
+    if (clipperResult.success) {
+      const widthDiff = Math.abs(clipBounds.width - origBounds.width);
+      const heightDiff = Math.abs(clipBounds.height - origBounds.height);
+
+      test1HTML += `Original bounds: w=${origBounds.width.toFixed(4)}, h=${origBounds.height.toFixed(4)}
+Clipper bounds:  w=${clipBounds.width.toFixed(4)}, h=${clipBounds.height.toFixed(4)}
+
+Width difference:  ${widthDiff.toFixed(6)} (${(widthDiff/origBounds.width*100).toFixed(2)}%)
+Height difference: ${heightDiff.toFixed(6)} (${(heightDiff/origBounds.height*100).toFixed(2)}%)
+
+Points: Original=${originalPoints.length}, Clipper=${clipperResult.points.length}
+
+${widthDiff > 0.001 || heightDiff > 0.001 ?
+  '<span class="error">⚠️ PROBLEM: ClipperLib is changing the path even with offset=0!</span>' :
+  '<span class="success">✓ ClipperLib preserves path correctly</span>'}`;
+    } else {
+      test1HTML += '<span class="error">✗ ClipperLib failed</span>';
+    }
+    test1HTML += '</pre>';
+    document.getElementById('test1-result').innerHTML = test1HTML;
+
+    // Test 2: Different scale factors
+    let test2HTML = '<pre>';
+    const scales = [100, 1000, 10000, 100000, 1000000];
+    scales.forEach(scale => {
+      const result = testClipper(originalPoints, scale);
+      if (result.success) {
+        const bounds = getBounds(result.points);
+        const widthDiff = Math.abs(bounds.width - origBounds.width);
+        test2HTML += `Scale ${scale.toString().padEnd(8)}: width_diff=${widthDiff.toFixed(8)}, points=${result.points.length}\n`;
+      } else {
+        test2HTML += `Scale ${scale.toString().padEnd(8)}: FAILED\n`;
+      }
+    });
+    test2HTML += '</pre>';
+    document.getElementById('test2-result').innerHTML = test2HTML;
+
+    // Test 3: JoinType variations
+    let test3HTML = '<pre>';
+    const joinTypes = [
+      { type: ClipperLib.JoinType.jtRound, name: 'jtRound' },
+      { type: ClipperLib.JoinType.jtSquare, name: 'jtSquare' },
+      { type: ClipperLib.JoinType.jtMiter, name: 'jtMiter' }
+    ];
+
+    joinTypes.forEach(({ type, name }) => {
+      const clipperPath = originalPoints.map(p => ({
+        X: Math.round(p.x * 10000),
+        Y: Math.round(p.y * 10000)
+      }));
+
+      const co = new ClipperLib.ClipperOffset();
+      co.AddPath(clipperPath, type, ClipperLib.EndType.etClosedPolygon);
+
+      const solution = [];
+      co.Execute(solution, 0);
+
+      if (solution.length > 0 && solution[0].length > 0) {
+        const resultPoints = solution[0].map(p => ({
+          x: p.X / 10000,
+          y: p.Y / 10000
+        }));
+        const bounds = getBounds(resultPoints);
+        const widthDiff = Math.abs(bounds.width - origBounds.width);
+        test3HTML += `${name.padEnd(10)}: width_diff=${widthDiff.toFixed(8)}, points=${resultPoints.length}\n`;
+      } else {
+        test3HTML += `${name.padEnd(10)}: FAILED\n`;
+      }
+    });
+    test3HTML += '</pre>';
+    document.getElementById('test3-result').innerHTML = test3HTML;
+  </script>
+</body>
+</html>

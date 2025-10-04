@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>SVG to STL Path Verification</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/paper.js/0.12.15/paper-full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.150.1/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/js-clipper@1.0.1/clipper.min.js"></script>
+  <style>
+    body {
+      font-family: monospace;
+      padding: 20px;
+      background: #1e1e1e;
+      color: #d4d4d4;
+    }
+    pre {
+      background: #252526;
+      padding: 15px;
+      border-radius: 5px;
+      overflow-x: auto;
+    }
+    .section {
+      margin-bottom: 30px;
+      border: 1px solid #3e3e3e;
+      padding: 15px;
+      border-radius: 5px;
+    }
+    .success { color: #4ec9b0; }
+    .warning { color: #dcdcaa; }
+    .error { color: #f48771; }
+    canvas {
+      border: 1px solid #3e3e3e;
+      background: white;
+      margin: 10px 0;
+    }
+  </style>
+</head>
+<body>
+  <h1>SVG to STL Path Conversion Diagnostic</h1>
+
+  <div class="section">
+    <h2>1. Original SVG Path</h2>
+    <div id="svg-original"></div>
+  </div>
+
+  <div class="section">
+    <h2>2. Paper.js Parsed Path</h2>
+    <canvas id="paper-canvas" width="400" height="240"></canvas>
+    <div id="paper-output"></div>
+  </div>
+
+  <div class="section">
+    <h2>3. Three.js Shape Conversion</h2>
+    <div id="threejs-output"></div>
+  </div>
+
+  <div class="section">
+    <h2>4. ClipperLib Offset Test</h2>
+    <div id="clipper-output"></div>
+  </div>
+
+  <div class="section">
+    <h2>5. Final Comparison</h2>
+    <div id="comparison-output"></div>
+  </div>
+
+  <script>
+    const svgContent = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120" width="200" height="120">
+  <path d="M 40,80
+           C 40,70 45,60 55,60
+           C 55,45 65,35 80,35
+           C 90,25 105,25 115,35
+           C 130,35 140,45 140,60
+           C 150,60 155,70 155,80
+           C 155,90 150,100 140,100
+           L 55,100
+           C 45,100 40,90 40,80 Z"
+        fill="none"
+        stroke="black"
+        stroke-width="2"/>
+</svg>`;
+
+    // Step 1: Show original SVG
+    document.getElementById('svg-original').innerHTML = `<pre>${svgContent}</pre>`;
+
+    // Step 2: Paper.js parsing
+    paper.setup('paper-canvas');
+    const item = paper.project.importSVG(svgContent);
+    const paths = item.getItems({ class: paper.Path });
+
+    if (paths.length > 0) {
+      const path = paths[0];
+      const bounds = path.bounds;
+
+      // Draw the path
+      path.strokeColor = 'blue';
+      path.strokeWidth = 2;
+      paper.view.draw();
+
+      let paperOutput = `<pre class="success">✓ Paper.js parsed successfully
+Segments: ${path.segments.length}
+Bounds: x=${bounds.x.toFixed(2)}, y=${bounds.y.toFixed(2)}, w=${bounds.width.toFixed(2)}, h=${bounds.height.toFixed(2)}
+Closed: ${path.closed}
+
+First 5 segments:
+`;
+
+      for (let i = 0; i < Math.min(5, path.segments.length); i++) {
+        const seg = path.segments[i];
+        paperOutput += `  [${i}] point: (${seg.point.x.toFixed(2)}, ${seg.point.y.toFixed(2)})`;
+        if (seg.handleIn.length > 0) paperOutput += `, handleIn: (${seg.handleIn.x.toFixed(2)}, ${seg.handleIn.y.toFixed(2)})`;
+        if (seg.handleOut.length > 0) paperOutput += `, handleOut: (${seg.handleOut.x.toFixed(2)}, ${seg.handleOut.y.toFixed(2)})`;
+        paperOutput += '\n';
+      }
+      paperOutput += `</pre>`;
+
+      document.getElementById('paper-output').innerHTML = paperOutput;
+
+      // Step 3: Three.js Shape conversion
+      const pathToShape = (path, scale = 1) => {
+        const shape = new THREE.Shape();
+        const segments = path.segments;
+
+        if (segments.length === 0) return shape;
+
+        const first = segments[0].point;
+        shape.moveTo(first.x * scale, -first.y * scale);
+
+        for (let i = 1; i < segments.length; i++) {
+          const segment = segments[i];
+          const point = segment.point;
+
+          if (segment.handleIn.length > 0 || segments[i - 1].handleOut.length > 0) {
+            const prevSeg = segments[i - 1];
+            const cp1 = prevSeg.point.add(prevSeg.handleOut);
+            const cp2 = point.add(segment.handleIn);
+
+            shape.bezierCurveTo(
+              cp1.x * scale, -cp1.y * scale,
+              cp2.x * scale, -cp2.y * scale,
+              point.x * scale, -point.y * scale
+            );
+          } else {
+            shape.lineTo(point.x * scale, -point.y * scale);
+          }
+        }
+
+        if (path.closed) {
+          shape.closePath();
+        }
+
+        return shape;
+      };
+
+      const threeShape = pathToShape(path);
+      const threePoints = threeShape.getPoints(200);
+
+      // Calculate bounds of Three.js shape
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      threePoints.forEach(p => {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      });
+
+      let threeOutput = `<pre class="success">✓ Three.js Shape created
+Points generated: ${threePoints.length}
+Bounds: x=${minX.toFixed(2)}, y=${minY.toFixed(2)}, w=${(maxX-minX).toFixed(2)}, h=${(maxY-minY).toFixed(2)}
+
+First 5 points:
+`;
+
+      for (let i = 0; i < Math.min(5, threePoints.length); i++) {
+        const p = threePoints[i];
+        threeOutput += `  [${i}] (${p.x.toFixed(2)}, ${p.y.toFixed(2)})\n`;
+      }
+      threeOutput += `</pre>`;
+
+      document.getElementById('threejs-output').innerHTML = threeOutput;
+
+      // Step 4: ClipperLib offset test
+      const offsetShape = (shape, offset) => {
+        const points = shape.getPoints(200);
+        const scale = 10000;
+
+        const clipperPath = points.map(p => ({
+          X: Math.round(p.x * scale),
+          Y: Math.round(p.y * scale)
+        }));
+
+        const co = new ClipperLib.ClipperOffset();
+        co.AddPath(clipperPath, ClipperLib.JoinType.jtRound, ClipperLib.EndType.etClosedPolygon);
+
+        const solution = [];
+        co.Execute(solution, offset * scale);
+
+        if (solution.length === 0 || solution[0].length === 0) {
+          return { success: false, shape: shape, points: [] };
+        }
+
+        const offsetPoints = solution[0].map(p =>
+          new THREE.Vector2(p.X / scale, p.Y / scale)
+        );
+
+        const newShape = new THREE.Shape(offsetPoints);
+        return { success: true, shape: newShape, points: offsetPoints };
+      };
+
+      const offsetResult = offsetShape(threeShape, -1.2);
+
+      let clipperOutput = '';
+      if (offsetResult.success) {
+        const offsetPts = offsetResult.points;
+        let minX2 = Infinity, minY2 = Infinity, maxX2 = -Infinity, maxY2 = -Infinity;
+        offsetPts.forEach(p => {
+          if (p.x < minX2) minX2 = p.x;
+          if (p.x > maxX2) maxX2 = p.x;
+          if (p.y < minY2) minY2 = p.y;
+          if (p.y > maxY2) maxY2 = p.y;
+        });
+
+        clipperOutput = `<pre class="success">✓ ClipperLib offset successful (offset: -1.2mm)
+Points: ${offsetPts.length}
+Bounds: x=${minX2.toFixed(2)}, y=${minY2.toFixed(2)}, w=${(maxX2-minX2).toFixed(2)}, h=${(maxY2-minY2).toFixed(2)}
+
+First 5 offset points:
+`;
+        for (let i = 0; i < Math.min(5, offsetPts.length); i++) {
+          const p = offsetPts[i];
+          clipperOutput += `  [${i}] (${p.x.toFixed(2)}, ${p.y.toFixed(2)})\n`;
+        }
+        clipperOutput += `</pre>`;
+      } else {
+        clipperOutput = `<pre class="error">✗ ClipperLib offset failed</pre>`;
+      }
+
+      document.getElementById('clipper-output').innerHTML = clipperOutput;
+
+      // Step 5: Comparison
+      const paperBounds = path.bounds;
+      const threeBounds = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+
+      let comparisonOutput = `<pre>
+📊 COMPARISON ANALYSIS
+
+Original SVG viewBox: 0 0 200 120
+
+Paper.js Bounds:
+  x: ${paperBounds.x.toFixed(2)}
+  y: ${paperBounds.y.toFixed(2)}
+  width: ${paperBounds.width.toFixed(2)}
+  height: ${paperBounds.height.toFixed(2)}
+
+Three.js Shape Bounds (Y-flipped):
+  x: ${threeBounds.x.toFixed(2)}
+  y: ${threeBounds.y.toFixed(2)}
+  width: ${threeBounds.width.toFixed(2)}
+  height: ${threeBounds.height.toFixed(2)}
+
+Expected range: x[40, 155], y[35, 100] (from SVG path)
+Paper.js range: x[${paperBounds.left.toFixed(2)}, ${paperBounds.right.toFixed(2)}], y[${paperBounds.top.toFixed(2)}, ${paperBounds.bottom.toFixed(2)}]
+Three.js range: x[${minX.toFixed(2)}, ${maxX.toFixed(2)}], y[${minY.toFixed(2)}, ${maxY.toFixed(2)}]
+
+`;
+
+      // Check for discrepancies
+      const widthMatch = Math.abs(paperBounds.width - threeBounds.width) < 0.1;
+      const heightMatch = Math.abs(paperBounds.height - threeBounds.height) < 0.1;
+
+      if (widthMatch && heightMatch) {
+        comparisonOutput += `<span class="success">✓ Width and height preserved correctly</span>\n`;
+      } else {
+        comparisonOutput += `<span class="error">✗ Dimension mismatch detected!</span>\n`;
+      }
+
+      // Check Y-flip
+      const expectedFlippedY = -paperBounds.y - paperBounds.height;
+      const actualY = minY;
+      if (Math.abs(expectedFlippedY - actualY) < 0.1) {
+        comparisonOutput += `<span class="success">✓ Y-axis flip applied correctly</span>\n`;
+      } else {
+        comparisonOutput += `<span class="warning">⚠ Y-axis flip may have issues</span>\n`;
+        comparisonOutput += `  Expected Y: ${expectedFlippedY.toFixed(2)}, Got: ${actualY.toFixed(2)}\n`;
+      }
+
+      comparisonOutput += `</pre>`;
+
+      document.getElementById('comparison-output').innerHTML = comparisonOutput;
+    } else {
+      document.getElementById('paper-output').innerHTML = '<pre class="error">✗ No paths found in SVG</pre>';
+    }
+  </script>
+</body>
+</html>

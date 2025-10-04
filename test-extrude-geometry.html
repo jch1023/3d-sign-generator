@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>ExtrudeGeometry Path Preservation Test</title>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.150.1/build/three.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/paper.js/0.12.15/paper-full.min.js"></script>
+  <style>
+    body {
+      font-family: monospace;
+      background: #000;
+      color: #0f0;
+      padding: 20px;
+    }
+    pre {
+      background: #111;
+      padding: 15px;
+      border: 1px solid #0f0;
+    }
+    .error { color: #f00; }
+    .warning { color: #ff0; }
+  </style>
+</head>
+<body>
+  <h1>ExtrudeGeometry Path Preservation Test</h1>
+  <div id="output"></div>
+
+  <script>
+    const svgContent = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120">
+      <path d="M 40,80 C 40,70 45,60 55,60 C 55,45 65,35 80,35 C 90,25 105,25 115,35 C 130,35 140,45 140,60 C 150,60 155,70 155,80 C 155,90 150,100 140,100 L 55,100 C 45,100 40,90 40,80 Z"/>
+    </svg>`;
+
+    // Parse SVG
+    paper.setup(document.createElement('canvas'));
+    const item = paper.project.importSVG(svgContent);
+    const path = item.getItems({ class: paper.Path })[0];
+
+    // Convert to Three.js Shape
+    function pathToShape(path) {
+      const shape = new THREE.Shape();
+      const segments = path.segments;
+      const first = segments[0].point;
+      shape.moveTo(first.x, -first.y);
+
+      for (let i = 1; i < segments.length; i++) {
+        const segment = segments[i];
+        const point = segment.point;
+
+        if (segment.handleIn.length > 0 || segments[i - 1].handleOut.length > 0) {
+          const prevSeg = segments[i - 1];
+          const cp1 = prevSeg.point.add(prevSeg.handleOut);
+          const cp2 = point.add(segment.handleIn);
+
+          shape.bezierCurveTo(
+            cp1.x, -cp1.y,
+            cp2.x, -cp2.y,
+            point.x, -point.y
+          );
+        } else {
+          shape.lineTo(point.x, -point.y);
+        }
+      }
+
+      if (path.closed) shape.closePath();
+      return shape;
+    }
+
+    const threeShape = pathToShape(path);
+
+    function getBounds(points) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      points.forEach(p => {
+        minX = Math.min(minX, p.x);
+        maxX = Math.max(maxX, p.x);
+        minY = Math.min(minY, p.y);
+        maxY = Math.max(maxY, p.y);
+      });
+      return { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY };
+    }
+
+    // Test 1: Direct shape.getPoints()
+    const directPoints = threeShape.getPoints(500);
+    const directBounds = getBounds(directPoints);
+
+    let output = `<h2>Test 1: Direct shape.getPoints(500)</h2><pre>`;
+    output += `Points: ${directPoints.length}
+Width: ${directBounds.width.toFixed(4)}
+Height: ${directBounds.height.toFixed(4)}
+Bounds: x[${directBounds.minX.toFixed(2)}, ${directBounds.maxX.toFixed(2)}], y[${directBounds.minY.toFixed(2)}, ${directBounds.maxY.toFixed(2)}]
+</pre>`;
+
+    // Test 2: ExtrudeGeometry vertices
+    const extrudeSettings = {
+      depth: 30,
+      bevelEnabled: false
+    };
+
+    const geometry = new THREE.ExtrudeGeometry(threeShape, extrudeSettings);
+
+    // Extract vertices from geometry
+    const vertices = [];
+    const positionAttribute = geometry.attributes.position;
+
+    for (let i = 0; i < positionAttribute.count; i++) {
+      const x = positionAttribute.getX(i);
+      const y = positionAttribute.getY(i);
+      const z = positionAttribute.getZ(i);
+      vertices.push({ x, y, z });
+    }
+
+    // Get unique XY coordinates (front face only, z=0)
+    const frontFaceVertices = vertices.filter(v => Math.abs(v.z) < 0.01);
+    const uniqueXY = [];
+    frontFaceVertices.forEach(v => {
+      if (!uniqueXY.find(u => Math.abs(u.x - v.x) < 0.01 && Math.abs(u.y - v.y) < 0.01)) {
+        uniqueXY.push({ x: v.x, y: v.y });
+      }
+    });
+
+    const geomBounds = getBounds(uniqueXY);
+
+    output += `<h2>Test 2: ExtrudeGeometry Front Face Vertices (z≈0)</h2><pre>`;
+    output += `Total vertices: ${vertices.length}
+Front face vertices: ${frontFaceVertices.length}
+Unique XY points: ${uniqueXY.length}
+Width: ${geomBounds.width.toFixed(4)}
+Height: ${geomBounds.height.toFixed(4)}
+Bounds: x[${geomBounds.minX.toFixed(2)}, ${geomBounds.maxX.toFixed(2)}], y[${geomBounds.minY.toFixed(2)}, ${geomBounds.maxY.toFixed(2)}]
+</pre>`;
+
+    // Comparison
+    const widthDiff = Math.abs(directBounds.width - geomBounds.width);
+    const heightDiff = Math.abs(directBounds.height - geomBounds.height);
+
+    output += `<h2>Comparison</h2><pre>`;
+    output += `Width difference: ${widthDiff.toFixed(6)} (${(widthDiff/directBounds.width*100).toFixed(2)}%)
+Height difference: ${heightDiff.toFixed(6)} (${(heightDiff/directBounds.height*100).toFixed(2)}%)
+
+`;
+
+    if (widthDiff < 0.01 && heightDiff < 0.01) {
+      output += `<span class="success">✓ ExtrudeGeometry preserves outer boundary correctly!</span>`;
+    } else if (widthDiff < 0.1 && heightDiff < 0.1) {
+      output += `<span class="warning">⚠ Minor differences detected (acceptable tolerance)</span>`;
+    } else {
+      output += `<span class="error">✗ PROBLEM: ExtrudeGeometry is modifying the outer boundary!</span>`;
+    }
+
+    output += `</pre>`;
+
+    // Test 3: Shape with hole
+    output += `<h2>Test 3: Shape with Hole (simulating wall structure)</h2><pre>`;
+
+    // Create inner shape (offset -1.2mm)
+    const innerPoints = directPoints.map(p => {
+      // Simple uniform inward offset for testing
+      const centerX = (directBounds.minX + directBounds.maxX) / 2;
+      const centerY = (directBounds.minY + directBounds.maxY) / 2;
+      const dx = p.x - centerX;
+      const dy = p.y - centerY;
+      const distance = Math.sqrt(dx*dx + dy*dy);
+      const scale = (distance - 1.2) / distance;
+      return { x: centerX + dx * scale, y: centerY + dy * scale };
+    });
+
+    const wallShape = new THREE.Shape(directPoints);
+    wallShape.holes.push(new THREE.Path(innerPoints.reverse()));
+
+    const wallGeometry = new THREE.ExtrudeGeometry(wallShape, extrudeSettings);
+
+    // Extract vertices from wall geometry
+    const wallVertices = [];
+    const wallPosAttr = wallGeometry.attributes.position;
+
+    for (let i = 0; i < wallPosAttr.count; i++) {
+      const x = wallPosAttr.getX(i);
+      const y = wallPosAttr.getY(i);
+      const z = wallPosAttr.getZ(i);
+      wallVertices.push({ x, y, z });
+    }
+
+    const wallOuterVerts = wallVertices.filter(v => Math.abs(v.z) < 0.01);
+    const wallBounds = getBounds(wallOuterVerts);
+
+    output += `Wall geometry vertices: ${wallVertices.length}
+Outer boundary bounds: x[${wallBounds.minX.toFixed(2)}, ${wallBounds.maxX.toFixed(2)}], y[${wallBounds.minY.toFixed(2)}, ${wallBounds.maxY.toFixed(2)}]
+Width: ${wallBounds.width.toFixed(4)}
+Height: ${wallBounds.height.toFixed(4)}
+
+Width difference from original: ${Math.abs(directBounds.width - wallBounds.width).toFixed(6)}
+Height difference from original: ${Math.abs(directBounds.height - wallBounds.height).toFixed(6)}
+
+`;
+
+    const wallWidthDiff = Math.abs(directBounds.width - wallBounds.width);
+    const wallHeightDiff = Math.abs(directBounds.height - wallBounds.height);
+
+    if (wallWidthDiff < 0.01 && wallHeightDiff < 0.01) {
+      output += `<span class="success">✓ Shape with hole preserves outer boundary!</span>`;
+    } else {
+      output += `<span class="error">✗ PROBLEM: Adding hole modifies outer boundary!</span>`;
+    }
+
+    output += `</pre>`;
+
+    document.getElementById('output').innerHTML = output;
+  </script>
+</body>
+</html>
